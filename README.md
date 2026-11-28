@@ -1,0 +1,227 @@
+# scheff-runner
+
+The research orchestrator for
+[Scheff of Staff](https://github.com/scheff-of-staff/scheff-of-staff). It
+takes a research project from the vault, gathers evidence with
+[forager](https://github.com/scheff-of-staff/scheff-forager), asks a strong model
+to turn that evidence into findings and a report, and writes the
+results back into the vault.
+
+Design: `scheffofstaff/docs/research-network.md`. How to use the whole
+feature end to end: `scheffofstaff/docs/research.md`.
+
+**What works: the researcher, the validator and the reporter.**
+Interactive questions (the researcher asks you mid-run) come later.
+
+---
+
+## How it works
+
+**The vault is the queue.** A project file
+`04_Projects/<slug>.md` with `kind: research` and
+`research_status: requested` is a job. The runner finds it in one of
+three ways:
+
+- on startup,
+- on a periodic scan (every 2 minutes by default),
+- immediately, when something POSTs the slug to `/jobs` (n8n does this
+  right after creating a project).
+
+It runs one project at a time and re-reads the status just before
+starting, so a nudge and a scan can never run the same project twice.
+
+**One researcher pass:**
+
+1. **Plan.** A cheap model (`RUNNER_PLAN_MODEL`) turns the request into
+   3 / 5 / 8 search queries (brief / standard / deep).
+2. **Gather.** Forager runs the seeds and queries: Tavily search,
+   fetching with a Wayback fallback, text extraction and cheap-model
+   scoring. Up to 10 / 25 / 40 documents.
+3. **Synthesize.** A strong model (`RUNNER_RESEARCH_MODEL`) reads the
+   top 6 / 12 / 20 sources and returns a summary, findings and a
+   report body as JSON.
+4. **Validate.** An independent reviewer pass
+   (`RUNNER_VALIDATE_MODEL`, default the research model) checks every
+   finding against the source excerpts it cites. Each finding gets a
+   verdict (`supported` / `partial` / `unsupported`) that becomes its
+   status (`validated` / `disputed` / `rejected`), may be reclassified
+   (including `irrelevant`), and gets reviewer notes. The reviewer also
+   lists **gaps** in the request the findings don't cover, and scores
+   the whole set out of 10.
+5. **Revise.** If anything is disputed or rejected, or there are gaps,
+   the researcher gets the feedback and produces corrected findings,
+   which are validated again. Rounds per depth: brief 0, standard 1,
+   deep 2. A validator outage never fails the project: the results are
+   written as unvalidated drafts and the reason is logged.
+
+   **Validation is optional.** It's on by default. Turn it off for a
+   whole runner with `RUNNER_VALIDATION=off`, or for one project with
+   `validate: false` in its front matter. Skipping it saves the review
+   call (and any revisions), roughly half to two-thirds of a run's
+   cost, at the price of unreviewed findings, which the report then
+   labels clearly.
+6. **Report.** A reporter pass (`RUNNER_REPORT_MODEL`, default
+   the research model) writes the final report **from the reviewed
+   findings**, using a template per depth:
+   - **brief:** Answer, Key points
+   - **standard:** Summary, Key findings (Established / Contested),
+     Context, Open questions
+   - **deep:** adds Discussion, Counter-evidence, What could not be
+     verified, Also noted
+
+   Rejected and irrelevant findings are never shown to the reporter.
+   Contested findings must be caveated, unreviewed ones flagged, and
+   citations to sources that only backed a rejected claim are stripped.
+   If the reporter is off (`RUNNER_REPORTER=off`), over budget, or
+   fails, the researcher's draft report is used and the reason is noted
+   (`written_by` / `report_note` in the report's front matter).
+7. **Write.** Findings are checked: confidence and classification must
+   come from fixed lists, every finding must cite a source it was
+   actually given, and the count is capped. Each finding becomes a file
+   under `04_Projects/<slug>/research/findings/`. `report.md` gets a
+   References section built by the runner from the real evidence, so a
+   citation can't be invented.
+
+**States** (front-matter `research_status`):
+
+| State | Meaning | Coarse `status` shown elsewhere |
+|---|---|---|
+| `requested` | queued | active |
+| `researching` | planning + gathering | active |
+| `reporting` | synthesizing (and, at the end, writing) | active |
+| `validating` | reviewer pass checking findings against sources | active |
+| `revising` | researcher correcting findings from reviewer feedback | active |
+| `done` | report written; `report:`, `findings_count:`, `sources_count:`, `validated:`, `validation_score:`, `findings_validated/disputed/rejected:`, `revisions:` set | done |
+| `parked-budget` | spend reached `budget_usd` before the next model call | paused |
+| `failed` | an error stopped the run; the stage and reason are in the project's Log | paused |
+
+**To retry** a `failed` or `parked-budget` project: fix the cause (or
+raise `budget_usd`), then set `research_status: requested` in the
+project file. The next scan picks it up.
+
+**Spend.** Each model call's cost comes from LiteLLM's
+`x-litellm-response-cost` header and accumulates in `spend_usd`. The
+budget is checked before each model call. Forager's own scoring calls
+aren't counted yet (they cost fractions of a cent per page).
+
+---
+
+## Deploying (Scheff of Staff)
+
+Built on your workstation and loaded straight into the server's Docker
+over SSH. No registry needed. Give `make ship` the server's SSH name with
+`HOST=<server>`, or once in a gitignored `local.mk` (`HOST = <server>`).
+
+```
+make check
+make ship VERSION=0.1.0
+```
+
+Then in the scheffofstaff repo, bump `scheff_runner_image_tag` if the
+version changed, `make deploy`, and on the server `make research-up`.
+Follow logs with `make research-logs`.
+
+Compose runs the container as uid/gid `1000:1000` (the same as n8n) with
+the vault mounted read-write.
+
+## Running locally
+
+```
+make check
+RUNNER_ALLOW_NO_TOKEN=1 RUNNER_VAULT_PATH=/path/to/a/copy/of/ScheffVault \
+RUNNER_LITELLM_URL=http://127.0.0.1:4000 RUNNER_LITELLM_KEY=… \
+RUNNER_FORAGER_URL=http://127.0.0.1:8090 go run ./cmd/scheff-runner
+```
+
+Use a **copy** of the vault: the runner writes to it. For LiteLLM and
+forager, see forager's README (tunnel to LiteLLM, run forager locally).
+
+---
+
+## Configuration
+
+Environment only. Template: [config.example.env](config.example.env).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `RUNNER_LISTEN` | `:8080` | bind address |
+| `RUNNER_TOKEN` | — | shared secret for `/jobs` and `/status` (`X-Runner-Token`); required unless `RUNNER_ALLOW_NO_TOKEN=1` |
+| `RUNNER_VAULT_PATH` | `/vault/ScheffVault` | vault root; must exist |
+| `RUNNER_LITELLM_URL` / `_KEY` | `http://litellm:4000` / — | model gateway |
+| `RUNNER_PLAN_MODEL` | `research-utility` | cheap alias for query planning |
+| `RUNNER_RESEARCH_MODEL` | `claude-best` | strong alias for synthesis and revision |
+| `RUNNER_VALIDATION` | `on` | `off` disables the validator for every project |
+| `RUNNER_REPORTER` | `on` | `off` keeps the researcher's draft report (saves one call) |
+| `RUNNER_REPORT_MODEL` | (research model) | alias for the reporter |
+| `RUNNER_VALIDATE_MODEL` | (research model) | alias for the validator. A *different* model family gives a more independent review |
+| `RUNNER_FORAGER_URL` / `_TOKEN` | `http://forager:8090` / — | evidence service |
+| `RUNNER_PROVIDERS` | (all enabled on forager) | forager discovery providers to request |
+| `RUNNER_SCAN_INTERVAL` | `2m` | vault scan period |
+| `RUNNER_RUN_TIMEOUT` | `20m` | per-project ceiling |
+
+## API
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `POST /jobs` `{"slug": "…"}` | token | run this project now (202; `queued: false` if already queued or running) |
+| `GET /status/{slug}` | token | `research_status`, level, budget, spend, report path, findings count |
+| `GET /healthz` | none | version, running slug, queue depth, models |
+
+## Troubleshooting
+
+Every failure is written to the project's Log with the stage that
+failed. Also check `make research-logs` on the server.
+
+| Log says | Cause / fix |
+|---|---|
+| `failed at plan: llm: HTTP 400 … Invalid model name` | `research-utility` (or `RUNNER_RESEARCH_MODEL`) not defined in LiteLLM. Fix the LiteLLM config, `make restart-litellm` |
+| `failed at plan: no queries and no seed URLs` | the planner returned nothing and the request had no URLs. Add detail to the request |
+| `failed at gather: forager: …` | forager unreachable or erroring. `make research-logs`, check its token matches |
+| `failed at gather: no usable sources (N discovered, M errors)` | every source was blocked or empty. Add seed URLs, or check the Tavily key |
+| `failed at synthesize: researcher returned non-JSON` | the model ignored the JSON format. Retry; persistent failures mean a model swap |
+| `parked … spend reached budget` | raise `budget_usd`, set `research_status: requested` |
+| `done · not validated (validation failed: …)` | the validator call failed; the research is kept as drafts. Re-run by setting `research_status: requested` |
+| `done · … (validation skipped: budget reached)` | synthesis used the budget. Raise `budget_usd` and re-run if you want it reviewed |
+| project stays `requested` | runner not running (`make research-up`), or the file is missing `kind: research` |
+
+## Security
+
+- **Write scope is the boundary.** The runner can only write
+  `04_Projects/<slug>.md` and `04_Projects/<slug>/research/**`. Slugs
+  are validated and every path is re-checked after cleaning to stay
+  inside that subtree, so model output can't steer a write elsewhere.
+- Request text and every source are marked as untrusted in prompts.
+  Model output is parsed as JSON and validated before any write.
+- No shell, no email, no outbound calls except LiteLLM and forager.
+  The runner holds no OpenWebUI credentials. Publishing to OpenWebUI is
+  done by an n8n workflow.
+- Logs are metadata only: slugs, stages, counts, spend.
+
+## Layout
+
+```
+cmd/scheff-runner/  HTTP server, env config, wiring
+internal/vaultfs/   scoped vault reads/writes (the security boundary)
+internal/queue/     vault-as-queue worker
+internal/research/  researcher role: plan, gather, synthesize, write
+internal/forager/   forager client (mirrors forager's contract)
+internal/llm/       LiteLLM client with per-call cost
+```
+
+## Checks and CI
+
+`make check` runs `go vet` and `go test`. `make pii-scan` checks every
+tracked file for personal data: copy `.pii-patterns.example` to the
+gitignored `.pii-patterns` and fill in your own names, domains and
+addresses (it prints file and line numbers, never the match).
+
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every
+pull request: `go vet`, `go test`, `govulncheck`, gitleaks over the
+whole history, and the personal-data scan, whose patterns come from the
+`PII_PATTERNS` repository secret (a fork's pull request skips that one
+scan with a warning). Actions are pinned to commits and tools to exact
+versions.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

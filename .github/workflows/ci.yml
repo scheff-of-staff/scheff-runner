@@ -1,0 +1,60 @@
+# CI for this package: build checks, tests, a vulnerability check, and
+# the two release scans (secrets, personal data). Every action is
+# pinned to a commit and every tool to an exact version.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks scans the whole history
+          persist-credentials: false
+      - name: gitleaks (whole history)
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact .
+      - name: personal-data scan
+        env:
+          # The patterns are themselves personal data, so they live in a
+          # repository secret, never in the repo. Fork pull requests
+          # don't receive secrets; they skip with a warning, while a
+          # push to main fails without them.
+          PII_PATTERNS: ${{ secrets.PII_PATTERNS }}
+        run: |
+          if [ -z "$PII_PATTERNS" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              echo "::error::the PII_PATTERNS repository secret is not set"
+              exit 1
+            fi
+            echo "::warning::PII_PATTERNS isn't available to this run (fork pull request); personal-data scan skipped"
+            exit 0
+          fi
+          python3 scripts/pii_scan.py --summary

@@ -1,0 +1,157 @@
+// scheff-runner — research orchestration for Scheff of Staff.
+//
+//	POST /jobs            {"slug": "..."} — nudge: run this project now
+//	GET  /status/{slug}   research state + spend from the vault
+//	GET  /healthz         liveness, queue state, models
+//
+// Env-only configuration (config.example.env). Logs are JSON and carry
+// metadata only — slugs, stages, counts, spend — never prompts,
+// sources, or model output.
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/scheff-of-staff/scheff-runner/internal/forager"
+	"github.com/scheff-of-staff/scheff-runner/internal/llm"
+	"github.com/scheff-of-staff/scheff-runner/internal/queue"
+	"github.com/scheff-of-staff/scheff-runner/internal/research"
+	"github.com/scheff-of-staff/scheff-runner/internal/vaultfs"
+)
+
+const version = "0.3.0"
+
+func env(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envDur(k string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(env(k, "")); err == nil {
+		return d
+	}
+	return def
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	token := os.Getenv("RUNNER_TOKEN")
+	if token == "" && env("RUNNER_ALLOW_NO_TOKEN", "") != "1" {
+		logger.Error("RUNNER_TOKEN is required (RUNNER_ALLOW_NO_TOKEN=1 for local dev only)")
+		os.Exit(2)
+	}
+	vaultPath := env("RUNNER_VAULT_PATH", "/vault/ScheffVault")
+	if st, err := os.Stat(vaultPath); err != nil || !st.IsDir() {
+		logger.Error("vault path not found", "path", vaultPath)
+		os.Exit(2)
+	}
+	litellmURL := env("RUNNER_LITELLM_URL", "http://litellm:4000")
+	foragerURL := env("RUNNER_FORAGER_URL", "http://forager:8090")
+	var providers []string
+	for _, p := range strings.Split(env("RUNNER_PROVIDERS", ""), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			providers = append(providers, p)
+		}
+	}
+
+	v := vaultfs.New(vaultPath)
+	res := &research.Researcher{
+		Vault:         v,
+		LLM:           llm.New(litellmURL, os.Getenv("RUNNER_LITELLM_KEY")),
+		Forager:       forager.New(foragerURL, os.Getenv("RUNNER_FORAGER_TOKEN")),
+		PlanModel:     env("RUNNER_PLAN_MODEL", "research-utility"),
+		ResearchModel: env("RUNNER_RESEARCH_MODEL", "claude-best"),
+		ValidateModel: env("RUNNER_VALIDATE_MODEL", ""),
+		ValidationOff: strings.EqualFold(env("RUNNER_VALIDATION", "on"), "off"),
+		ReportModel:   env("RUNNER_REPORT_MODEL", ""),
+		ReporterOff:   strings.EqualFold(env("RUNNER_REPORTER", "on"), "off"),
+		Providers:     providers,
+		Logger:        logger,
+	}
+	q := queue.New(v, res, envDur("RUNNER_SCAN_INTERVAL", 2*time.Minute), envDur("RUNNER_RUN_TIMEOUT", 20*time.Minute), logger)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Run(ctx)
+
+	auth := func(r *http.Request) bool {
+		if token == "" {
+			return true
+		}
+		return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Runner-Token")), []byte(token)) == 1
+	}
+	writeJSON := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		cur, pending := q.State()
+		writeJSON(w, 200, map[string]any{"ok": true, "version": version, "running": cur, "pending": pending,
+			"plan_model": res.PlanModel, "research_model": res.ResearchModel, "validate_model": res.ValidateModel, "validation": !res.ValidationOff, "reporter": !res.ReporterOff, "forager": foragerURL})
+	})
+	mux.HandleFunc("POST /jobs", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, 401, map[string]string{"error": "missing or invalid X-Runner-Token"})
+			return
+		}
+		var body struct {
+			Slug string `json:"slug"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || !vaultfs.SlugRe.MatchString(body.Slug) {
+			writeJSON(w, 400, map[string]string{"error": "body must be {\"slug\": \"<project-slug>\"}"})
+			return
+		}
+		queued := q.Enqueue(body.Slug)
+		logger.Info("runner.nudge", "slug", body.Slug, "queued", queued)
+		writeJSON(w, 202, map[string]any{"slug": body.Slug, "queued": queued})
+	})
+	mux.HandleFunc("GET /status/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			writeJSON(w, 401, map[string]string{"error": "missing or invalid X-Runner-Token"})
+			return
+		}
+		p, err := v.Load(r.PathValue("slug"))
+		if err != nil {
+			writeJSON(w, 404, map[string]string{"error": "research project not found"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"slug": p.Slug, "research_status": p.FM["research_status"], "level": p.Level,
+			"budget_usd": p.BudgetUSD, "spend_usd": p.SpendUSD, "report": p.FM["report"], "findings": p.FM["findings_count"]})
+	})
+
+	srv := &http.Server{Addr: env("RUNNER_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	go func() {
+		logger.Info("runner.listen", "addr", srv.Addr, "version", version, "vault", vaultPath,
+			"plan_model", res.PlanModel, "research_model", res.ResearchModel, "validation", !res.ValidationOff, "forager", foragerURL)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("runner.serve", "err", err.Error())
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
+	_ = srv.Shutdown(sctx)
+}

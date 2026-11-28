@@ -1,0 +1,12 @@
+# Copy to .pii-patterns (gitignored) and replace with your own values.
+# One case-insensitive regex per line. Anything matching fails the scan.
+# Include: names, usernames, email addresses and domains, employer,
+# tailnet name, home city, and anything from your own vault that
+# shouldn't ship (e.g. personal interests copied into templates).
+#
+# your-first-name
+# your-surname
+# your-github-username
+# your-personal-domain\.com
+# @your-employer\.com
+# your-tailnet-name

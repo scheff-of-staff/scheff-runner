@@ -1,0 +1,8 @@
+scheff-runner
+Copyright 2026 Scheff of Staff maintainers
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The container image is built on gcr.io/distroless/static-debian12
+(Apache License 2.0), which contains Debian packages under their own
+licenses. The program itself uses the Go standard library only.
