@@ -114,12 +114,18 @@ over SSH. No registry needed. Give `make ship` the server's SSH name with
 
 ```
 make check
-make ship VERSION=0.1.0
+make ship VERSION=0.3.1
 ```
 
 Then in the scheffofstaff repo, bump `scheff_runner_image_tag` if the
 version changed, `make deploy`, and on the server `make research-up`.
 Follow logs with `make research-logs`.
+
+**Published images.** `ghcr.io/scheff-of-staff/scheff-runner` has amd64 and arm64
+builds of each release, so a server can pull instead of `make ship`.
+Maintainers publish with `make release VERSION=x.y.z` after
+`docker login ghcr.io` (a token with `write:packages`); it tags the
+version and `latest`.
 
 Compose runs the container as uid/gid `1000:1000` (the same as n8n) with
 the vault mounted read-write.
