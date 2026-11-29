@@ -1,0 +1,75 @@
+# Release: on a version tag (v1.2.3) that matches the Makefile's
+# VERSION, run the checks, then build linux/amd64 + linux/arm64 and push
+# the version and `latest` to ghcr.io with this repository's own token.
+# `make release` stays the single definition of the build. Run by hand
+# (workflow_dispatch) it is a dry run: it builds both platforms and
+# pushes nothing. Every action is pinned to a commit.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Version from the Makefile
+        id: version
+        run: |
+          v="$(sed -n 's/^VERSION ?= \([0-9][0-9.]*\)$/\1/p' Makefile)"
+          test -n "$v" || { echo "::error::no 'VERSION ?= x.y.z' line in the Makefile"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Tag matches the Makefile
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG doesn't match VERSION ?= $VERSION in the Makefile; bump the Makefile first"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to ghcr.io
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (tag)
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make release VERSION="$VERSION"
+      - name: Build only (dry run)
+        if: github.ref_type != 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make release VERSION="$VERSION" RELEASE_OUTPUT=

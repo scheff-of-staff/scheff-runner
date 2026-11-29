@@ -19,12 +19,14 @@ check: vet test
 # ghcr reads the repo link and description of a multi-arch image from
 # its index, so they go there as annotations as well as image labels.
 SOURCE_URL ?= $(subst ghcr.io/,https://github.com/,$(IMAGE))
+# `make release` pushes; the release workflow's dry run sets it empty.
+RELEASE_OUTPUT ?= --push
 release:
 	docker buildx build --platform linux/amd64,linux/arm64 \
 		--annotation "index:org.opencontainers.image.source=$(SOURCE_URL)" \
 		--annotation "index:org.opencontainers.image.description=Research orchestrator for Scheff of Staff" \
 		--annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
-		-t $(IMAGE):$(VERSION) -t $(IMAGE):latest --push .
+		-t $(IMAGE):$(VERSION) -t $(IMAGE):latest $(RELEASE_OUTPUT) .
 
 # Registry-free deploy: build an image for the server's platform and
 # stream it over SSH into the server's Docker. No registry, no tokens.
