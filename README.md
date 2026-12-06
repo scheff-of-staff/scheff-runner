@@ -117,8 +117,9 @@ make check
 make ship VERSION=0.3.1
 ```
 
-Then in the scheffofstaff repo, bump `scheff_runner_image_tag` if the
-version changed, `make deploy`, and on the server `make research-up`.
+Then in the scheff-of-staff hub, set `scheff_runner_image_tag` in your
+`settings.yml` if the version changed, `make deploy`, and on the server
+`make research-up`.
 Follow logs with `make research-logs`.
 
 **Published images.** `ghcr.io/scheff-of-staff/scheff-runner` has amd64 and arm64
