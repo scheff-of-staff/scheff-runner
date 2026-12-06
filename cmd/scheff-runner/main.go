@@ -2,6 +2,8 @@
 //
 //	POST /jobs            {"slug": "..."} — nudge: run this project now
 //	GET  /status/{slug}   research state + spend from the vault
+//	GET  /questions, GET /questions/{slug}, POST /answer   (R4)
+//	GET  /housekeeper     housekeeper summary (H0)
 //	GET  /healthz         liveness, queue state, models
 //
 // Env-only configuration (config.example.env). Logs are JSON and carry
@@ -24,6 +26,7 @@ import (
 
 	"github.com/scheff-of-staff/scheff-runner/internal/api"
 	"github.com/scheff-of-staff/scheff-runner/internal/forager"
+	"github.com/scheff-of-staff/scheff-runner/internal/housekeeper"
 	"github.com/scheff-of-staff/scheff-runner/internal/llm"
 	"github.com/scheff-of-staff/scheff-runner/internal/queue"
 	"github.com/scheff-of-staff/scheff-runner/internal/research"
@@ -85,8 +88,8 @@ func main() {
 	}
 	// R4: questions to the operator. Paused runs are saved under
 	// RUNNER_STATE_DIR (the runner's data volume, never the vault).
+	stateDir := env("RUNNER_STATE_DIR", "/data/state")
 	if !strings.EqualFold(env("RUNNER_QUESTIONS", "on"), "off") {
-		stateDir := env("RUNNER_STATE_DIR", "/data/state")
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
 			logger.Warn("runner.questions_off", "reason", "state dir not writable", "dir", stateDir, "err", err.Error())
 		} else {
@@ -98,6 +101,23 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go q.Run(ctx)
+
+	// H0: the housekeeper, if a scope file is mounted. A dry run unless
+	// the scope says dry_run: false. A bad scope file turns it off rather
+	// than stopping the runner.
+	var hk *housekeeper.Housekeeper
+	scopePath := env("RUNNER_HOUSEKEEPER_SCOPE", "/config/housekeeper.json")
+	if scope, err := housekeeper.LoadScope(scopePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			logger.Info("runner.housekeeper_off", "reason", "no scope file", "path", scopePath)
+		} else {
+			logger.Warn("runner.housekeeper_off", "reason", "scope file rejected", "err", err.Error())
+		}
+	} else {
+		hk = &housekeeper.Housekeeper{Vault: v, StateDir: stateDir, Scope: scope, Logger: logger}
+		hk.Start(ctx, envDur("RUNNER_HOUSEKEEPER_FIRST", 10*time.Minute))
+		logger.Info("runner.housekeeper_on", "dry_run", scope.DryRun, "every_hours", scope.EveryHours, "allow", strings.Join(scope.Allow, ","))
+	}
 
 	auth := func(r *http.Request) bool {
 		if token == "" {
@@ -164,6 +184,7 @@ func main() {
 			return ""
 		},
 	}.Register(mux)
+	api.Housekeeping{H: hk, Tokens: []string{token, answerTok}}.Register(mux)
 
 	srv := &http.Server{Addr: env("RUNNER_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}

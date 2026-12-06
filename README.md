@@ -124,6 +124,33 @@ resumes it without answers.
 raise `budget_usd`), then set `research_status: requested` in the
 project file. The next scan picks it up.
 
+### Housekeeper (H0)
+
+A scheduled cleanup of what the runner itself made, nothing else. What
+it may do is set by a scope file (`RUNNER_HOUSEKEEPER_SCOPE`, JSON; see
+[`housekeeper.example.json`](housekeeper.example.json)), not by code. No
+scope file, no housekeeper.
+
+| Job | Allowed by | Does |
+|---|---|---|
+| prune saved state | `"state"` | removes paused-run state (and crashed saves) older than `state.max_age_days` (14). A project still waiting for answers is set to `failed`, with a Log line saying why and how to start over |
+| clean findings | `"04_Projects/*/research"` | once a `done` project's report is `findings.after_days` (3) old: deletes findings classified `irrelevant`; moves `spurious-noted` ones into an "Appendix: also noted" at the end of `report.md` (title, claim, source), then deletes their files |
+
+- **Dry run by default.** Until the scope says `"dry_run": false` it
+  only reports what it would do. Each run's report is in the logs
+  (`runner.housekeeper`) and at `GET /housekeeper`.
+- **Allowlist.** A job runs only if its directory is in `allow`; the
+  two above are the only values accepted. An unknown field or value
+  rejects the whole file (logged; the housekeeper stays off).
+- **Never silent.** Each project it changes gets a Log line and
+  `housekept_at`.
+- Deletes go through the same scoped vault code as every other write
+  (only regular files inside `04_Projects/<slug>/research/`), or are
+  regular files directly in `RUNNER_STATE_DIR`. Symlinks and
+  directories are never removed.
+- First run `RUNNER_HOUSEKEEPER_FIRST` (10m) after start, then every
+  `every_hours` (24).
+
 **Spend.** Each model call's cost comes from LiteLLM's
 `x-litellm-response-cost` header and accumulates in `spend_usd`. The
 budget is checked before each model call. Forager's own scoring calls
@@ -195,6 +222,8 @@ Environment only. Template: [config.example.env](config.example.env).
 | `RUNNER_QUESTIONS` | `on` | `off`: never ask the operator (R4) |
 | `RUNNER_STATE_DIR` | `/data/state` | paused runs (fetched text included); the runner's own volume, never the vault. If it can't be created, questions are off |
 | `RUNNER_ANSWER_TOKEN` | — | a second token for the dashboard: `/questions` and `/answer` only, never `/jobs`. Ignored (with a warning) if it equals `RUNNER_TOKEN` |
+| `RUNNER_HOUSEKEEPER_SCOPE` | `/config/housekeeper.json` | the housekeeper's scope file (H0). Missing: housekeeper off |
+| `RUNNER_HOUSEKEEPER_FIRST` | `10m` | delay before the first housekeeping run |
 | `RUNNER_SCAN_INTERVAL` | `2m` | vault scan period |
 | `RUNNER_RUN_TIMEOUT` | `20m` | per-project ceiling |
 
@@ -207,6 +236,7 @@ Environment only. Template: [config.example.env](config.example.env).
 | `GET /questions` | token or answer token | every project waiting for answers: slug, title, stage, questions |
 | `GET /questions/{slug}` | token or answer token | one project's open questions |
 | `POST /answer` `{"slug": "…", "answers": ["…"]}` | token or answer token | one answer per question (each up to 1000 characters); records them in `questions.md` and resumes the run (409 if it isn't waiting or the count is wrong) |
+| `GET /housekeeper` | token or answer token | housekeeper on/off, dry run, allowlist, and the last run's report (H0) |
 | `GET /healthz` | none | version, running slug, queue depth, models |
 
 ## Troubleshooting
@@ -225,6 +255,8 @@ failed. Also check `make research-logs` on the server.
 | `done · not validated (validation failed: …)` | the validator call failed; the research is kept as drafts. Re-run by setting `research_status: requested` |
 | `done · … (validation skipped: budget reached)` | synthesis used the budget. Raise `budget_usd` and re-run if you want it reviewed |
 | project stays `requested` | runner not running (`make research-up`), or the file is missing `kind: research` |
+| `failed` · `housekeeper: waited more than 14 days for answers` | its saved work was pruned. Set `research_status: requested` to start over |
+| logs `runner.housekeeper_off` · `scope file rejected` | the scope file has an unknown field or `allow` value; the error names it |
 
 ## Security
 
@@ -242,7 +274,11 @@ failed. Also check `make research-logs` on the server.
   live on the runner's own volume (`RUNNER_STATE_DIR`, 0600), not in
   the vault or the logs, and are removed when the project is done; the
   housekeeper (H0) prunes any left after 14 days. The dashboard's
-  answer token can read questions and post answers, nothing else.
+  answer token can read questions, post answers and read the
+  housekeeper's summary, nothing else.
+- The housekeeper deletes only runner-made files, only in the
+  directories its scope file allows, and only once its dry run has been
+  switched off in that file.
 
 ## Layout
 
@@ -251,7 +287,8 @@ cmd/scheff-runner/  HTTP server, env config, wiring
 internal/vaultfs/   scoped vault reads/writes (the security boundary)
 internal/queue/     vault-as-queue worker
 internal/research/  researcher role: plan, gather, synthesize, write; questions (R4)
-internal/api/       HTTP handlers for questions and answers
+internal/api/       HTTP handlers for questions, answers and the housekeeper summary
+internal/housekeeper/ scheduled cleanup of runner-made files (H0)
 internal/forager/   forager client (mirrors forager's contract)
 internal/llm/       LiteLLM client with per-call cost
 ```

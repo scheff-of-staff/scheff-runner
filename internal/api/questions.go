@@ -42,10 +42,13 @@ func AnswerToken(jobToken, answer string) (string, string) {
 	return answer, ""
 }
 
-func (q Questions) authed(r *http.Request) bool {
+func (q Questions) authed(r *http.Request) bool { return authed(q.Tokens, r) }
+
+// authed accepts any of tokens in X-Runner-Token, in constant time.
+func authed(tokens []string, r *http.Request) bool {
 	got := []byte(r.Header.Get("X-Runner-Token"))
 	ok := false
-	for _, t := range q.Tokens {
+	for _, t := range tokens {
 		if t != "" && subtle.ConstantTimeCompare(got, []byte(t)) == 1 {
 			ok = true
 		}
