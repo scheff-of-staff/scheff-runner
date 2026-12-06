@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/scheff-of-staff/scheff-runner/internal/forager"
 	"github.com/scheff-of-staff/scheff-runner/internal/vaultfs"
@@ -310,7 +311,7 @@ func (r *Researcher) Answer(slug string, answers []string) error {
 	}
 	clean := make([]string, len(answers))
 	for i, a := range answers {
-		if len(a) > maxAnswer {
+		if utf8.RuneCountInString(a) > maxAnswer {
 			return fmt.Errorf("answer %d is longer than %d characters", i+1, maxAnswer)
 		}
 		clean[i] = strings.TrimSpace(strings.Map(dropControl, a))

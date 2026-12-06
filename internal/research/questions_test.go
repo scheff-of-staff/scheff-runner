@@ -255,3 +255,15 @@ func TestWaitingListsOnlyOpenRounds(t *testing.T) {
 		t.Fatalf("after answering: %v", got)
 	}
 }
+
+func TestAnswerLimitCountsCharactersNotBytes(t *testing.T) {
+	fl := &fakeLLM{plan: `{"queries":["q"]}`, synth: goodSynth, clarify: `{"questions":["One?"]}`}
+	r, _ := setup(t, fl, pairOfDocs())
+	withQuestions(t, r)
+	if err := r.Run(context.Background(), "metro"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Answer("metro", []string{strings.Repeat("é", 900)}); err != nil {
+		t.Fatalf("900 accented characters refused: %v", err)
+	}
+}
