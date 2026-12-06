@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/scheff-of-staff/scheff-runner/internal/api"
 	"github.com/scheff-of-staff/scheff-runner/internal/forager"
 	"github.com/scheff-of-staff/scheff-runner/internal/llm"
 	"github.com/scheff-of-staff/scheff-runner/internal/queue"
@@ -82,6 +83,16 @@ func main() {
 		Providers:     providers,
 		Logger:        logger,
 	}
+	// R4: questions to the operator. Paused runs are saved under
+	// RUNNER_STATE_DIR (the runner's data volume, never the vault).
+	if !strings.EqualFold(env("RUNNER_QUESTIONS", "on"), "off") {
+		stateDir := env("RUNNER_STATE_DIR", "/data/state")
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			logger.Warn("runner.questions_off", "reason", "state dir not writable", "dir", stateDir, "err", err.Error())
+		} else {
+			res.Questions, res.StateDir = true, stateDir
+		}
+	}
 	q := queue.New(v, res, envDur("RUNNER_SCAN_INTERVAL", 2*time.Minute), envDur("RUNNER_RUN_TIMEOUT", 20*time.Minute), logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -104,7 +115,7 @@ func main() {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		cur, pending := q.State()
 		writeJSON(w, 200, map[string]any{"ok": true, "version": version, "running": cur, "pending": pending,
-			"plan_model": res.PlanModel, "research_model": res.ResearchModel, "validate_model": res.ValidateModel, "validation": !res.ValidationOff, "reporter": !res.ReporterOff, "forager": foragerURL})
+			"plan_model": res.PlanModel, "research_model": res.ResearchModel, "validate_model": res.ValidateModel, "validation": !res.ValidationOff, "reporter": !res.ReporterOff, "questions": res.Questions, "waiting": len(res.Waiting()), "forager": foragerURL})
 	})
 	mux.HandleFunc("POST /jobs", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(r) {
@@ -135,6 +146,20 @@ func main() {
 		writeJSON(w, 200, map[string]any{"slug": p.Slug, "research_status": p.FM["research_status"], "level": p.Level,
 			"budget_usd": p.BudgetUSD, "spend_usd": p.SpendUSD, "report": p.FM["report"], "findings": p.FM["findings_count"]})
 	})
+
+	api.Questions{
+		QA:      res,
+		Enqueue: q.Enqueue,
+		// The dashboard holds RUNNER_ANSWER_TOKEN: questions and answers
+		// only, never /jobs.
+		Tokens: []string{token, os.Getenv("RUNNER_ANSWER_TOKEN")},
+		Titles: func(slug string) string {
+			if p, err := v.Load(slug); err == nil {
+				return p.Title
+			}
+			return ""
+		},
+	}.Register(mux)
 
 	srv := &http.Server{Addr: env("RUNNER_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}

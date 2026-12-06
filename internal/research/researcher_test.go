@@ -45,6 +45,7 @@ _Awaiting the runner (R1). Status: requested._
 
 type fakeLLM struct {
 	plan, synth   string
+	clarify       string   // reply to the clarify check (R4); "" = no questions
 	validate      []string // successive validator replies (last repeats)
 	revise        string
 	report        string
@@ -64,6 +65,12 @@ func (f *fakeLLM) JSON(_ context.Context, model, system, user string, _ int) (ll
 	f.prompts = append(f.prompts, user)
 	f.systems = append(f.systems, system)
 	switch {
+	case strings.Contains(system, "clear enough to research"):
+		reply := f.clarify
+		if reply == "" {
+			reply = `{"questions":[]}`
+		}
+		return llm.Reply{Content: reply, CostUSD: f.cost}, nil
 	case strings.Contains(system, "plan web searches"):
 		if f.planErr != nil {
 			return llm.Reply{}, f.planErr

@@ -91,7 +91,7 @@ func (r *Researcher) validate(ctx context.Context, p *vaultfs.Project, syn *Synt
 		return &Validation{Model: r.validateModel()}, 0, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "REQUEST (untrusted):\nTitle: %s\n%s\n\nFINDINGS (untrusted):\n", p.Title, truncate(p.Directive, 3000))
+	fmt.Fprintf(&b, "REQUEST (untrusted):\nTitle: %s\n%s\n\nFINDINGS (untrusted):\n", p.Title, truncate(p.Directive, 6000))
 	cited := map[int]bool{}
 	for i, f := range syn.Findings {
 		fmt.Fprintf(&b, "\n[F%d] %s\nclaim: %s\nevidence given: %s\ncites: %s\nresearcher classification: %s, confidence: %s\n",
