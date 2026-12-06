@@ -147,12 +147,16 @@ func main() {
 			"budget_usd": p.BudgetUSD, "spend_usd": p.SpendUSD, "report": p.FM["report"], "findings": p.FM["findings_count"]})
 	})
 
+	answerTok, why := api.AnswerToken(token, os.Getenv("RUNNER_ANSWER_TOKEN"))
+	if why != "" {
+		slog.Warn(why)
+	}
 	api.Questions{
 		QA:      res,
 		Enqueue: q.Enqueue,
 		// The dashboard holds RUNNER_ANSWER_TOKEN: questions and answers
 		// only, never /jobs.
-		Tokens: []string{token, os.Getenv("RUNNER_ANSWER_TOKEN")},
+		Tokens: []string{token, answerTok},
 		Titles: func(slug string) string {
 			if p, err := v.Load(slug); err == nil {
 				return p.Title

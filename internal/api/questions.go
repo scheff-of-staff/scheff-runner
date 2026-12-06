@@ -29,6 +29,19 @@ type Questions struct {
 	Titles  func(slug string) string
 }
 
+// AnswerToken returns the dashboard's token to accept, or "" and the
+// reason to log. It must differ from RUNNER_TOKEN: the same value would
+// let the dashboard's token start jobs.
+func AnswerToken(jobToken, answer string) (string, string) {
+	switch {
+	case answer == "":
+		return "", "RUNNER_ANSWER_TOKEN not set; only RUNNER_TOKEN can read questions and answer"
+	case subtle.ConstantTimeCompare([]byte(answer), []byte(jobToken)) == 1:
+		return "", "RUNNER_ANSWER_TOKEN equals RUNNER_TOKEN; ignoring it (set a different value)"
+	}
+	return answer, ""
+}
+
 func (q Questions) authed(r *http.Request) bool {
 	got := []byte(r.Header.Get("X-Runner-Token"))
 	ok := false

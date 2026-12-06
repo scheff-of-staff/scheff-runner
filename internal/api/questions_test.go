@@ -110,3 +110,15 @@ func TestAnswerRequeues(t *testing.T) {
 		t.Fatalf("not recorded or queued: %v %v", qa.answered, *queued)
 	}
 }
+
+func TestAnswerTokenMustDifferFromTheJobToken(t *testing.T) {
+	if tok, why := AnswerToken("job-token-123456", "job-token-123456"); tok != "" || why == "" {
+		t.Fatalf("same as RUNNER_TOKEN accepted: %q %q", tok, why)
+	}
+	if tok, why := AnswerToken("job-token-123456", ""); tok != "" || why == "" {
+		t.Fatalf("empty: %q %q", tok, why)
+	}
+	if tok, why := AnswerToken("job-token-123456", "answer-token-789"); tok != "answer-token-789" || why != "" {
+		t.Fatalf("good token refused: %q %q", tok, why)
+	}
+}

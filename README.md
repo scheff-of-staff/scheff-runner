@@ -194,7 +194,7 @@ Environment only. Template: [config.example.env](config.example.env).
 | `RUNNER_PROVIDERS` | (all enabled on forager) | forager discovery providers to request |
 | `RUNNER_QUESTIONS` | `on` | `off`: never ask the operator (R4) |
 | `RUNNER_STATE_DIR` | `/data/state` | paused runs (fetched text included); the runner's own volume, never the vault. If it can't be created, questions are off |
-| `RUNNER_ANSWER_TOKEN` | — | a second token for the dashboard: `/questions` and `/answer` only, never `/jobs` |
+| `RUNNER_ANSWER_TOKEN` | — | a second token for the dashboard: `/questions` and `/answer` only, never `/jobs`. Ignored (with a warning) if it equals `RUNNER_TOKEN` |
 | `RUNNER_SCAN_INTERVAL` | `2m` | vault scan period |
 | `RUNNER_RUN_TIMEOUT` | `20m` | per-project ceiling |
 
