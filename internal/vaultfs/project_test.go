@@ -220,3 +220,34 @@ func TestCoarseStatusAndQuote(t *testing.T) {
 		t.Fatalf("Quote = %s", got)
 	}
 }
+
+func TestResearchFileHelpersStayInTheSubtree(t *testing.T) {
+	root := t.TempDir()
+	v := New(root)
+	if _, err := v.WriteResearchFile("p", "findings/a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, ProjectsDir, "p.md")
+	_ = os.WriteFile(outside, []byte("---\nkind: research\n---\n"), 0o644)
+	for _, rel := range []string{"../p.md", "../../p.md", "findings/../../p.md", "/etc/hosts"} {
+		if err := v.RemoveResearchFile("p", rel); err == nil {
+			t.Errorf("removed %s", rel)
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatal("master file removed")
+	}
+	if err := v.RemoveResearchFile("p", "findings"); err == nil {
+		t.Error("removed a directory")
+	}
+	if err := v.RemoveResearchFile("../x", "findings/a.md"); err == nil {
+		t.Error("bad slug accepted")
+	}
+	files, err := v.ResearchFiles("p", "findings")
+	if err != nil || len(files) != 1 || files[0] != "findings/a.md" {
+		t.Fatalf("files %v %v", files, err)
+	}
+	if err := v.RemoveResearchFile("p", "findings/a.md"); err != nil {
+		t.Fatal(err)
+	}
+}

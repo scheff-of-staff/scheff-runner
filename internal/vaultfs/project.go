@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ProjectsDir is the vault-relative projects folder.
@@ -97,7 +98,11 @@ type Project struct {
 // ListRequested returns slugs whose front matter has kind: research
 // and research_status: requested, sorted (oldest-first ordering comes
 // from the caller using created:; slug sort keeps it deterministic).
-func (v *Vault) ListRequested() ([]string, error) {
+func (v *Vault) ListRequested() ([]string, error) { return v.ListWithStatus(StatusRequested) }
+
+// ListWithStatus returns the slugs of research projects in one research
+// state, sorted.
+func (v *Vault) ListWithStatus(status string) ([]string, error) {
 	dir := filepath.Join(v.Root, ProjectsDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -124,7 +129,7 @@ func (v *Vault) ListRequested() ([]string, error) {
 			continue
 		}
 		kv := parseFM(fm)
-		if kv["kind"] == "research" && kv["research_status"] == StatusRequested {
+		if kv["kind"] == "research" && kv["research_status"] == status {
 			out = append(out, slug)
 		}
 	}
@@ -235,13 +240,9 @@ func (v *Vault) ReplaceInBody(slug, old, repl string) error {
 // under 04_Projects/<slug>/research/, refusing anything that would
 // escape that directory.
 func (v *Vault) WriteResearchFile(slug, rel, content string) (string, error) {
-	if !SlugRe.MatchString(slug) {
-		return "", fmt.Errorf("invalid slug %q", slug)
-	}
-	base := filepath.Join(v.Root, ProjectsDir, slug, "research")
-	clean := filepath.Clean(filepath.Join(base, rel))
-	if !strings.HasPrefix(clean, base+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q escapes research dir", rel)
+	clean, err := v.researchPath(slug, rel)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(clean), 0o755); err != nil {
 		return "", err
@@ -251,6 +252,91 @@ func (v *Vault) WriteResearchFile(slug, rel, content string) (string, error) {
 	}
 	relOut, _ := filepath.Rel(v.Root, clean)
 	return filepath.ToSlash(relOut), nil
+}
+
+// researchPath resolves rel under 04_Projects/<slug>/research/, refusing
+// anything that would escape it.
+func (v *Vault) researchPath(slug, rel string) (string, error) {
+	if !SlugRe.MatchString(slug) {
+		return "", fmt.Errorf("invalid slug %q", slug)
+	}
+	base := filepath.Join(v.Root, ProjectsDir, slug, "research")
+	clean := filepath.Clean(filepath.Join(base, rel))
+	if !strings.HasPrefix(clean, base+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes research dir", rel)
+	}
+	return clean, nil
+}
+
+// ResearchFiles lists the regular .md files directly in
+// 04_Projects/<slug>/research/<sub>/, as paths relative to research/
+// (e.g. "findings/x.md"), sorted. Symlinks and directories are skipped.
+func (v *Vault) ResearchFiles(slug, sub string) ([]string, error) {
+	dir, err := v.researchPath(slug, sub)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".md") {
+			out = append(out, filepath.ToSlash(filepath.Join(sub, e.Name())))
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// ReadResearchFile reads a regular file under the project's research
+// subtree, with its modification time.
+func (v *Vault) ReadResearchFile(slug, rel string) (string, time.Time, error) {
+	path, err := v.researchPath(slug, rel)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", time.Time{}, fmt.Errorf("%s is not a regular file", rel)
+	}
+	b, err := os.ReadFile(path)
+	return string(b), fi.ModTime(), err
+}
+
+// RemoveResearchFile deletes a regular file under the project's research
+// subtree (the housekeeper's findings cleanup). Never a directory or a
+// symlink, never anything outside the subtree.
+func (v *Vault) RemoveResearchFile(slug, rel string) error {
+	path, err := v.researchPath(slug, rel)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", rel)
+	}
+	return os.Remove(path)
+}
+
+// ParseFrontMatter splits a Markdown file into its scalar front-matter
+// values and body. ok is false when there's no front matter.
+func ParseFrontMatter(s string) (map[string]string, string, bool) {
+	fm, body, ok := splitFrontMatter(s)
+	if !ok {
+		return nil, s, false
+	}
+	return parseFM(fm), body, true
 }
 
 func (v *Vault) masterPath(slug string) (string, error) {

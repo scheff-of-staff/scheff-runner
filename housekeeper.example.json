@@ -1,0 +1,7 @@
+{
+  "dry_run": true,
+  "every_hours": 24,
+  "allow": ["state", "04_Projects/*/research"],
+  "state": { "max_age_days": 14 },
+  "findings": { "after_days": 3, "delete_irrelevant": true, "fold_noted": true }
+}
