@@ -82,6 +82,30 @@ starting, so a nudge and a scan can never run the same project twice.
    References section built by the runner from the real evidence, so a
    citation can't be invented.
 
+**Questions (R4).** The runner can stop and ask the operator, at two
+points, at most twice per project:
+
+- **Before gathering.** After planning, a cheap check
+  (`RUNNER_PLAN_MODEL`) decides whether the request is clear enough to
+  research well; if not, it asks up to 3 short questions. Most requests
+  need none. The check fails open: an error never stops a run.
+- **After validation.** Disagreements the validator still has when the
+  revision rounds run out (disputed findings, uncovered gaps) become up
+  to 3 questions, written from the validator's notes without another
+  model call. Answering gets one revision round guided by the answers,
+  one more validation, and the report.
+
+While it waits, the project is `awaiting-input`, the questions are in
+`04_Projects/<slug>/research/questions.md` (with the answers once
+given), and the run's intermediate results are saved under
+`RUNNER_STATE_DIR` on the runner's own volume, mode 0600: they hold
+fetched page text, so they never go in the vault. They are removed when
+the project is done. Answers reach every later prompt as data that
+clarifies the request, never as instructions. A project can opt out with
+`questions: no`; `RUNNER_QUESTIONS=off` turns it off for every project.
+Setting `research_status: requested` by hand on a waiting project
+resumes it without answers.
+
 **States** (front-matter `research_status`):
 
 | State | Meaning | Coarse `status` shown elsewhere |
@@ -92,6 +116,7 @@ starting, so a nudge and a scan can never run the same project twice.
 | `validating` | reviewer pass checking findings against sources | active |
 | `revising` | researcher correcting findings from reviewer feedback | active |
 | `done` | report written; `report:`, `findings_count:`, `sources_count:`, `validated:`, `validation_score:`, `findings_validated/disputed/rejected:`, `revisions:` set | done |
+| `awaiting-input` | waiting for the operator's answers (`questions_open:`, `awaiting_since:`); see Questions above | active |
 | `parked-budget` | spend reached `budget_usd` before the next model call | paused |
 | `failed` | an error stopped the run; the stage and reason are in the project's Log | paused |
 
@@ -167,6 +192,9 @@ Environment only. Template: [config.example.env](config.example.env).
 | `RUNNER_VALIDATE_MODEL` | (research model) | alias for the validator. A *different* model family gives a more independent review |
 | `RUNNER_FORAGER_URL` / `_TOKEN` | `http://forager:8090` / — | evidence service |
 | `RUNNER_PROVIDERS` | (all enabled on forager) | forager discovery providers to request |
+| `RUNNER_QUESTIONS` | `on` | `off`: never ask the operator (R4) |
+| `RUNNER_STATE_DIR` | `/data/state` | paused runs (fetched text included); the runner's own volume, never the vault. If it can't be created, questions are off |
+| `RUNNER_ANSWER_TOKEN` | — | a second token for the dashboard: `/questions` and `/answer` only, never `/jobs`. Ignored (with a warning) if it equals `RUNNER_TOKEN` |
 | `RUNNER_SCAN_INTERVAL` | `2m` | vault scan period |
 | `RUNNER_RUN_TIMEOUT` | `20m` | per-project ceiling |
 
@@ -176,6 +204,9 @@ Environment only. Template: [config.example.env](config.example.env).
 |---|---|---|
 | `POST /jobs` `{"slug": "…"}` | token | run this project now (202; `queued: false` if already queued or running) |
 | `GET /status/{slug}` | token | `research_status`, level, budget, spend, report path, findings count |
+| `GET /questions` | token or answer token | every project waiting for answers: slug, title, stage, questions |
+| `GET /questions/{slug}` | token or answer token | one project's open questions |
+| `POST /answer` `{"slug": "…", "answers": ["…"]}` | token or answer token | one answer per question (each up to 1000 characters); records them in `questions.md` and resumes the run (409 if it isn't waiting or the count is wrong) |
 | `GET /healthz` | none | version, running slug, queue depth, models |
 
 ## Troubleshooting
@@ -207,6 +238,11 @@ failed. Also check `make research-logs` on the server.
   The runner holds no OpenWebUI credentials. Publishing to OpenWebUI is
   done by an n8n workflow.
 - Logs are metadata only: slugs, stages, counts, spend.
+- Paused runs (R4) hold fetched text and the model's drafts, so they
+  live on the runner's own volume (`RUNNER_STATE_DIR`, 0600), not in
+  the vault or the logs, and are removed when the project is done; the
+  housekeeper (H0) prunes any left after 14 days. The dashboard's
+  answer token can read questions and post answers, nothing else.
 
 ## Layout
 
@@ -214,7 +250,8 @@ failed. Also check `make research-logs` on the server.
 cmd/scheff-runner/  HTTP server, env config, wiring
 internal/vaultfs/   scoped vault reads/writes (the security boundary)
 internal/queue/     vault-as-queue worker
-internal/research/  researcher role: plan, gather, synthesize, write
+internal/research/  researcher role: plan, gather, synthesize, write; questions (R4)
+internal/api/       HTTP handlers for questions and answers
 internal/forager/   forager client (mirrors forager's contract)
 internal/llm/       LiteLLM client with per-call cost
 ```
