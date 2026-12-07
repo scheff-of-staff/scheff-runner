@@ -149,5 +149,11 @@ func (q *Queue) runOne(ctx context.Context, slug string) {
 		q.Logger.Warn("runner.end", "slug", slug, "result", "error")
 		return
 	}
-	q.Logger.Info("runner.end", "slug", slug, "result", "done")
+	// A run that stops to ask the operator (R4) also returns nil; the
+	// project's status tells a pause from a finished report.
+	result := "done"
+	if after, err := q.Vault.Load(slug); err == nil && after.FM["research_status"] == vaultfs.StatusAwaiting {
+		result = "paused"
+	}
+	q.Logger.Info("runner.end", "slug", slug, "result", result)
 }
