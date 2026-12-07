@@ -33,7 +33,9 @@ import (
 	"github.com/scheff-of-staff/scheff-runner/internal/vaultfs"
 )
 
-const version = "0.3.0"
+// version is set at build time: -ldflags "-X main.version=…" (Makefile
+// VERSION, passed through the Dockerfile). A plain go build says "dev".
+var version = "dev"
 
 func env(k, def string) string {
 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
