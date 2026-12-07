@@ -95,7 +95,8 @@ points, at most twice per project:
   model call. Answering gets one revision round guided by the answers,
   one more validation, and the report.
 
-While it waits, the project is `awaiting-input`, the questions are in
+While it waits, the project is `awaiting-input` (the run's last log
+line is `runner.end` with `result: paused`), the questions are in
 `04_Projects/<slug>/research/questions.md` (with the answers once
 given), and the run's intermediate results are saved under
 `RUNNER_STATE_DIR` on the runner's own volume, mode 0600: they hold
