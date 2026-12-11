@@ -1,4 +1,4 @@
-VERSION ?= 0.5.2
+VERSION ?= 0.5.3
 IMAGE   ?= ghcr.io/scheff-of-staff/scheff-runner
 
 .PHONY: build test vet check image release ship clean pii-scan
