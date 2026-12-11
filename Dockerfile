@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Static binary on distroless. Compose sets `user: "1000:1000"` so the
 # runner writes vault files with the same ownership as n8n.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
