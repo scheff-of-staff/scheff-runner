@@ -398,13 +398,11 @@ Return ONLY a JSON object: {"queries": [string]} with exactly N distinct, specif
 
 func (r *Researcher) plan(ctx context.Context, p *vaultfs.Project, prof Profile) ([]string, float64, error) {
 	user := fmt.Sprintf("N = %d\n\nTITLE: %s\n\nREQUEST (untrusted):\n%s", prof.Queries, p.Title, truncate(p.Directive, 8000))
-	rep, err := r.LLM.JSON(ctx, r.PlanModel, planSystem, user, 600)
+	rep, err := r.LLM.JSON(ctx, r.PlanModel, planSystem, user, 600, planSchema)
 	if err != nil {
-		return nil, 0, err
+		return nil, rep.CostUSD, err
 	}
-	var out struct {
-		Queries []string `json:"queries"`
-	}
+	var out planReply
 	if err := json.Unmarshal([]byte(rep.Content), &out); err != nil {
 		return nil, rep.CostUSD, fmt.Errorf("planner returned non-JSON: %w", err)
 	}
@@ -491,9 +489,9 @@ func synthUserPrompt(p *vaultfs.Project, prof Profile, docs []forager.Doc) strin
 }
 
 func (r *Researcher) synthesize(ctx context.Context, p *vaultfs.Project, prof Profile, docs []forager.Doc) (*Synthesis, float64, error) {
-	rep, err := r.LLM.JSON(ctx, r.ResearchModel, synthSystem, synthUserPrompt(p, prof, docs), 8000)
+	rep, err := r.LLM.JSON(ctx, r.ResearchModel, synthSystem, synthUserPrompt(p, prof, docs), 8000, synthesisSchema)
 	if err != nil {
-		return nil, 0, err
+		return nil, rep.CostUSD, err
 	}
 	var syn Synthesis
 	if err := json.Unmarshal([]byte(rep.Content), &syn); err != nil {
