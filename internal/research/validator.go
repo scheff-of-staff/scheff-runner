@@ -115,9 +115,9 @@ func (r *Researcher) validate(ctx context.Context, p *vaultfs.Project, syn *Synt
 		}
 		fmt.Fprintf(&b, "excerpt:\n%s\n", truncate(d.Text, 3000))
 	}
-	rep, err := r.LLM.JSON(ctx, r.validateModel(), validateSystem, b.String(), 4000)
+	rep, err := r.LLM.JSON(ctx, r.validateModel(), validateSystem, b.String(), 4000, validationSchema)
 	if err != nil {
-		return nil, 0, err
+		return nil, rep.CostUSD, err
 	}
 	var v Validation
 	if err := json.Unmarshal([]byte(rep.Content), &v); err != nil {
@@ -248,9 +248,9 @@ func (r *Researcher) revise(ctx context.Context, p *vaultfs.Project, prof Profil
 	if len(v.Gaps) > 0 {
 		b.WriteString("Gaps: " + strings.Join(v.Gaps, " | ") + "\n")
 	}
-	rep, err := r.LLM.JSON(ctx, r.ResearchModel, synthSystem+reviseAddendum, b.String(), 8000)
+	rep, err := r.LLM.JSON(ctx, r.ResearchModel, synthSystem+reviseAddendum, b.String(), 8000, synthesisSchema)
 	if err != nil {
-		return nil, 0, err
+		return nil, rep.CostUSD, err
 	}
 	var syn Synthesis
 	if err := json.Unmarshal([]byte(rep.Content), &syn); err != nil {

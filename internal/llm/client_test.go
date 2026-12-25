@@ -21,7 +21,7 @@ func TestJSON_ParsesContentCostAndUsage(t *testing.T) {
 		_, _ = w.Write([]byte("{\"choices\":[{\"message\":{\"content\":\"```json\\n{\\\"a\\\":1}\\n```\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}"))
 	}))
 	defer srv.Close()
-	r, err := New(srv.URL+"/", "k").JSON(context.Background(), "claude-best", "sys", "usr", 100)
+	r, err := New(srv.URL+"/", "k").JSON(context.Background(), "claude-best", "sys", "usr", 100, answer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestJSON_HTTPError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"Invalid model name"}`))
 	}))
 	defer srv.Close()
-	_, err := New(srv.URL, "").JSON(context.Background(), "x", "s", "u", 10)
+	_, err := New(srv.URL, "").JSON(context.Background(), "x", "s", "u", 10, answer)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 400") || !strings.Contains(err.Error(), "Invalid model") {
 		t.Fatalf("err = %v", err)
 	}

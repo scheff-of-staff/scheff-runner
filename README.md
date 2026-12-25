@@ -157,6 +157,15 @@ scope file, no housekeeper.
 budget is checked before each model call. Forager's own scoring calls
 aren't counted yet (they cost fractions of a cent per page).
 
+**Model replies.** Every model call asks for JSON that matches a
+schema ([`internal/research/schemas.go`](internal/research/schemas.go)),
+sent to LiteLLM as `response_format` `json_schema`. LiteLLM turns that
+into Claude's structured output (or a forced tool call on a model
+without it) and OpenAI's strict mode, so a reply always parses, however
+long the report and whatever quotes it holds. A reply cut off at its
+token limit stops that step with `reply cut off at max_tokens (N)` in
+the Log, and its cost still counts.
+
 ---
 
 ## Deploying (Scheff of Staff)

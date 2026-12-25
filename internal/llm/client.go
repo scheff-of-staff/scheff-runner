@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,10 +26,38 @@ type Reply struct {
 	OutputTokens int
 }
 
+// Schema is the JSON Schema a reply must match. It goes out as
+// response_format json_schema: LiteLLM turns that into Anthropic's
+// structured output (a forced tool call on a model without it) and
+// hands it to OpenAI as strict mode, so the reply always parses. Plain
+// json_object mode does nothing for Claude models: a stray quote in a
+// long reply broke the JSON. Schema is sent as written, so properties
+// keep their order, which is the order the model writes them in.
+type Schema struct {
+	Name   string          // letters, digits, _ and -, at most 64 (OpenAI's rule)
+	Schema json.RawMessage // a JSON object
+}
+
+var schemaName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// check rejects a schema the gateway couldn't use, before any spend.
+func (s Schema) check() error {
+	if !schemaName.MatchString(s.Name) {
+		return fmt.Errorf("llm: schema name %q: want 1 to 64 letters, digits, _ or -", s.Name)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(s.Schema, &obj); err != nil || obj == nil {
+		return fmt.Errorf("llm: schema %s is not a JSON object", s.Name)
+	}
+	return nil
+}
+
 // Client is what roles depend on (faked in tests).
 type Client interface {
-	// JSON asks model for a single JSON object (temperature 0).
-	JSON(ctx context.Context, model, system, user string, maxTokens int) (Reply, error)
+	// JSON asks model for a single JSON object that matches schema
+	// (temperature 0). A reply cut off at maxTokens is an error that
+	// still returns the reply, so its cost can be counted.
+	JSON(ctx context.Context, model, system, user string, maxTokens int, schema Schema) (Reply, error)
 }
 
 // LiteLLM is the production client.
@@ -54,14 +83,27 @@ type msg struct {
 }
 
 // JSON implements Client.
-func (c *LiteLLM) JSON(ctx context.Context, model, system, user string, maxTokens int) (Reply, error) {
-	body, _ := json.Marshal(map[string]any{
-		"model":           model,
-		"messages":        []msg{{"system", system}, {"user", user}},
-		"temperature":     0,
-		"max_tokens":      maxTokens,
-		"response_format": map[string]string{"type": "json_object"},
+func (c *LiteLLM) JSON(ctx context.Context, model, system, user string, maxTokens int, schema Schema) (Reply, error) {
+	if err := schema.check(); err != nil {
+		return Reply{}, err
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":       model,
+		"messages":    []msg{{"system", system}, {"user", user}},
+		"temperature": 0,
+		"max_tokens":  maxTokens,
+		"response_format": map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   schema.Name,
+				"strict": true,
+				"schema": schema.Schema,
+			},
+		},
 	})
+	if err != nil {
+		return Reply{}, fmt.Errorf("llm: encode: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return Reply{}, err
@@ -91,6 +133,7 @@ func (c *LiteLLM) JSON(ctx context.Context, model, system, user string, maxToken
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
 			PromptTokens     int `json:"prompt_tokens"`
@@ -111,11 +154,13 @@ func (c *LiteLLM) JSON(ctx context.Context, model, system, user string, maxToken
 	if v := resp.Header.Get("x-litellm-response-cost"); v != "" {
 		out.CostUSD, _ = strconv.ParseFloat(v, 64)
 	}
+	if parsed.Choices[0].FinishReason == "length" {
+		return out, fmt.Errorf("llm: reply cut off at max_tokens (%d)", maxTokens)
+	}
 	return out, nil
 }
 
-// StripFence removes a ```json fence some models add despite
-// json_object mode.
+// StripFence removes a ```json fence a model may put around its JSON.
 func StripFence(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "```json")

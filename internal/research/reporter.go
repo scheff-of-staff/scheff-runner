@@ -129,13 +129,11 @@ func (r *Researcher) report(ctx context.Context, p *vaultfs.Project, syn *Synthe
 		fmt.Fprintf(&b, "[D%d] %s\n", i+1, oneLine(d.Title, 140))
 	}
 
-	rep, err := r.LLM.JSON(ctx, r.reportModel(), reportSystem, b.String(), 6000)
+	rep, err := r.LLM.JSON(ctx, r.reportModel(), reportSystem, b.String(), 6000, reportSchema)
 	if err != nil {
-		return "", 0, err
+		return "", rep.CostUSD, err
 	}
-	var out struct {
-		Report string `json:"report_markdown"`
-	}
+	var out reportReply
 	if err := json.Unmarshal([]byte(rep.Content), &out); err != nil {
 		return "", rep.CostUSD, fmt.Errorf("reporter returned non-JSON: %w", err)
 	}

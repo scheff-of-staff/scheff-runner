@@ -60,7 +60,7 @@ type fakeLLM struct {
 	validateCalls int
 }
 
-func (f *fakeLLM) JSON(_ context.Context, model, system, user string, _ int) (llm.Reply, error) {
+func (f *fakeLLM) JSON(_ context.Context, model, system, user string, _ int, _ llm.Schema) (llm.Reply, error) {
 	f.models = append(f.models, model)
 	f.prompts = append(f.prompts, user)
 	f.systems = append(f.systems, system)
