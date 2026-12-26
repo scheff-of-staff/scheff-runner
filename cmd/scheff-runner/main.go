@@ -121,6 +121,37 @@ func main() {
 		logger.Info("runner.housekeeper_on", "dry_run", scope.DryRun, "every_hours", scope.EveryHours, "allow", strings.Join(scope.Allow, ","))
 	}
 
+	answerTok, why := api.AnswerToken(token, os.Getenv("RUNNER_ANSWER_TOKEN"))
+	if why != "" {
+		slog.Warn(why)
+	}
+	mux := routes(token, answerTok, v, res, q, hk, foragerURL, logger)
+
+	srv := &http.Server{Addr: env("RUNNER_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	go func() {
+		logger.Info("runner.listen", "addr", srv.Addr, "version", version, "vault", vaultPath,
+			"plan_model", res.PlanModel, "research_model", res.ResearchModel, "validation", !res.ValidationOff, "forager", foragerURL)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("runner.serve", "err", err.Error())
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer scancel()
+	_ = srv.Shutdown(sctx)
+}
+
+// routes builds the HTTP API. token is the job token (RUNNER_TOKEN): it
+// opens every route. answerTok is the dashboard's (RUNNER_ANSWER_TOKEN;
+// "" when unset or refused): questions and answers and the housekeeper's
+// summary, never /jobs or /status.
+func routes(token, answerTok string, v *vaultfs.Vault, res *research.Researcher, q *queue.Queue, hk *housekeeper.Housekeeper, foragerURL string, logger *slog.Logger) *http.ServeMux {
 	auth := func(r *http.Request) bool {
 		if token == "" {
 			return true
@@ -169,10 +200,6 @@ func main() {
 			"budget_usd": p.BudgetUSD, "spend_usd": p.SpendUSD, "report": p.FM["report"], "findings": p.FM["findings_count"]})
 	})
 
-	answerTok, why := api.AnswerToken(token, os.Getenv("RUNNER_ANSWER_TOKEN"))
-	if why != "" {
-		slog.Warn(why)
-	}
 	api.Questions{
 		QA:      res,
 		Enqueue: q.Enqueue,
@@ -187,23 +214,5 @@ func main() {
 		},
 	}.Register(mux)
 	api.Housekeeping{H: hk, Tokens: []string{token, answerTok}}.Register(mux)
-
-	srv := &http.Server{Addr: env("RUNNER_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
-	go func() {
-		logger.Info("runner.listen", "addr", srv.Addr, "version", version, "vault", vaultPath,
-			"plan_model", res.PlanModel, "research_model", res.ResearchModel, "validation", !res.ValidationOff, "forager", foragerURL)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("runner.serve", "err", err.Error())
-			os.Exit(1)
-		}
-	}()
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-	<-stop
-	cancel()
-	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer scancel()
-	_ = srv.Shutdown(sctx)
+	return mux
 }
