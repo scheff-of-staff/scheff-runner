@@ -61,6 +61,7 @@ func TestWhichTokenOpensWhat(t *testing.T) {
 		{"GET", "/questions/metro", "", true, true, false},
 		{"POST", "/answer", `{"slug":"metro","answers":["a"]}`, true, true, false},
 		{"GET", "/housekeeper", "", true, true, false},
+		{"POST", "/retry", `{"slug":"no-such-project"}`, true, true, false},
 	} {
 		for token, want := range map[string]bool{"job-token": c.job, "dashboard-token": c.dashboard, "": c.anyone, "another-token": c.anyone} {
 			if opened := status(h, c.method, c.path, token, c.body) != http.StatusUnauthorized; opened != want {
@@ -74,9 +75,30 @@ func TestWhichTokenOpensWhat(t *testing.T) {
 // token) main passes "": an empty header must not then open its routes.
 func TestNoDashboardTokenOpensNothing(t *testing.T) {
 	h, _ := testRoutes(t, "job-token", "")
-	for _, c := range [][2]string{{"GET", "/questions"}, {"POST", "/answer"}, {"GET", "/housekeeper"}} {
+	for _, c := range [][2]string{{"GET", "/questions"}, {"POST", "/answer"}, {"GET", "/housekeeper"}, {"POST", "/retry"}} {
 		if code := status(h, c[0], c[1], "", `{"slug":"metro","answers":["a"]}`); code != http.StatusUnauthorized {
 			t.Errorf("%s %s without a token: %d", c[0], c[1], code)
+		}
+	}
+}
+
+// Run again from the dashboard: its token is enough, and the project's
+// file says requested, which is what the worker runs.
+func TestTheDashboardTokenRunsAStoppedProjectAgain(t *testing.T) {
+	h, file := testRoutes(t, "job-token", "dashboard-token")
+	if code := status(h, "POST", "/retry", "another-token", `{"slug":"metro"}`); code != http.StatusUnauthorized {
+		t.Fatalf("another token: %d", code)
+	}
+	if b, _ := os.ReadFile(file); !strings.Contains(string(b), "research_status: failed\n") {
+		t.Fatalf("a refused request changed the project:\n%s", b)
+	}
+	if code := status(h, "POST", "/retry", "dashboard-token", `{"slug":"metro"}`); code != http.StatusOK {
+		t.Fatalf("the dashboard's token: %d", code)
+	}
+	b, _ := os.ReadFile(file)
+	for _, want := range []string{"research_status: requested\n", "\nstatus: active\n", "runner: asked to run again (was failed)"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("missing %q:\n%s", want, b)
 		}
 	}
 }
