@@ -103,7 +103,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go q.Run(ctx)
+	worker := runQueue(ctx, q)
 
 	// H0: the housekeeper, if a scope file is mounted. A dry run unless
 	// the scope says dry_run: false. A bad scope file turns it off rather
@@ -142,10 +142,34 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
+	shutdown(cancel, srv, worker, 10*time.Second)
+}
+
+// runQueue starts the queue's worker. The channel it returns closes when
+// the worker has stopped: ctx has ended and the run in flight, if any,
+// has returned.
+func runQueue(ctx context.Context, q *queue.Queue) <-chan struct{} {
+	worker := make(chan struct{})
+	go func() {
+		defer close(worker)
+		q.Run(ctx)
+	}()
+	return worker
+}
+
+// shutdown stops the queue and the API. The run in flight then gets what
+// is left of grace to record in its project that it was interrupted;
+// what it cannot record in that time, the next start closes
+// (queue.Recover).
+func shutdown(cancel context.CancelFunc, srv *http.Server, worker <-chan struct{}, grace time.Duration) {
 	cancel()
-	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+	sctx, scancel := context.WithTimeout(context.Background(), grace)
 	defer scancel()
 	_ = srv.Shutdown(sctx)
+	select {
+	case <-worker:
+	case <-sctx.Done():
+	}
 }
 
 // routes builds the HTTP API. token is the job token (RUNNER_TOKEN): it

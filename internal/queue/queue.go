@@ -28,6 +28,8 @@ type Queue struct {
 	ScanInterval time.Duration
 	RunTimeout   time.Duration
 	Logger       *slog.Logger
+	// Now is the clock for Log lines; nil means time.Now.
+	Now func() time.Time
 
 	mu      sync.Mutex
 	pending map[string]bool
@@ -99,8 +101,10 @@ func (q *Queue) Scan() int {
 	return n
 }
 
-// Run processes jobs until ctx is done.
+// Run processes jobs until ctx is done. It first closes the runs a
+// previous instance left unfinished (Recover).
 func (q *Queue) Run(ctx context.Context) {
+	q.Recover()
 	go func() {
 		q.Scan()
 		t := time.NewTicker(q.ScanInterval)
@@ -134,6 +138,9 @@ func (q *Queue) Run(ctx context.Context) {
 }
 
 func (q *Queue) runOne(ctx context.Context, slug string) {
+	if ctx.Err() != nil {
+		return // stopping: the project stays requested for the next start
+	}
 	p, err := q.Vault.Load(slug)
 	if err != nil {
 		q.Logger.Warn("runner.skip", "slug", slug, "err", err.Error())
