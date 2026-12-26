@@ -3,6 +3,7 @@
 //	POST /jobs            {"slug": "..."} — nudge: run this project now
 //	GET  /status/{slug}   research state + spend from the vault
 //	GET  /questions, GET /questions/{slug}, POST /answer   (R4)
+//	POST /retry           {"slug": "...", "budget_usd": n} — run a stopped project again (budget optional)
 //	GET  /housekeeper     housekeeper summary (H0)
 //	GET  /healthz         liveness, queue state, models
 //
@@ -149,8 +150,8 @@ func main() {
 
 // routes builds the HTTP API. token is the job token (RUNNER_TOKEN): it
 // opens every route. answerTok is the dashboard's (RUNNER_ANSWER_TOKEN;
-// "" when unset or refused): questions and answers and the housekeeper's
-// summary, never /jobs or /status.
+// "" when unset or refused): questions and answers, the housekeeper's
+// summary and Run again, never /jobs or /status.
 func routes(token, answerTok string, v *vaultfs.Vault, res *research.Researcher, q *queue.Queue, hk *housekeeper.Housekeeper, foragerURL string, logger *slog.Logger) *http.ServeMux {
 	auth := func(r *http.Request) bool {
 		if token == "" {
@@ -214,5 +215,8 @@ func routes(token, answerTok string, v *vaultfs.Vault, res *research.Researcher,
 		},
 	}.Register(mux)
 	api.Housekeeping{H: hk, Tokens: []string{token, answerTok}}.Register(mux)
+	// Run again: the dashboard's token may put a stopped project back in
+	// the queue, and raise its budget to no more than a new project's.
+	api.Retries{R: res, Enqueue: q.Enqueue, Tokens: []string{token, answerTok}}.Register(mux)
 	return mux
 }

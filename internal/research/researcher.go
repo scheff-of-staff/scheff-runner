@@ -125,7 +125,7 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 			msg = msg[:240] + "…"
 		}
 		if errors.Is(err, ErrBudget) {
-			setState(vaultfs.StatusParkedBudget, fmt.Sprintf("%s — runner: parked at %s; spend $%.2f reached budget $%.2f. Raise budget_usd and set research_status: requested to resume.", stamp(), stage, spend, p.BudgetUSD))
+			setState(vaultfs.StatusParkedBudget, fmt.Sprintf("%s — runner: parked at %s; spend $%.2f reached budget $%.2f. Run it again with a higher budget to resume.", stamp(), stage, spend, p.BudgetUSD))
 		} else {
 			setState(vaultfs.StatusFailed, fmt.Sprintf("%s — runner: failed at %s: %s", stamp(), stage, msg))
 		}
