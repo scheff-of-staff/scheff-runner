@@ -112,6 +112,13 @@ func (c *LiteLLM) JSON(ctx context.Context, model, system, user string, maxToken
 	if c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
+	// Usage labels, as headers: the gateway records them with the call.
+	if l := LabelsFrom(ctx); len(l.Tags) > 0 {
+		req.Header.Set("x-litellm-tags", strings.Join(l.Tags, ","))
+	}
+	if l := LabelsFrom(ctx); l.Session != "" {
+		req.Header.Set("x-litellm-session-id", l.Session)
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return Reply{}, fmt.Errorf("llm: post: %w", err)
