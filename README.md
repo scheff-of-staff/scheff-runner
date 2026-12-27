@@ -119,7 +119,7 @@ resumes it without answers.
 | `done` | report written; `report:`, `findings_count:`, `sources_count:`, `validated:`, `validation_score:`, `findings_validated/disputed/rejected:`, `revisions:` set | done |
 | `awaiting-input` | waiting for the operator's answers (`questions_open:`, `awaiting_since:`); see Questions above | active |
 | `parked-budget` | spend reached `budget_usd` before the next model call | paused |
-| `failed` | an error stopped the run; the stage and reason are in the project's Log | paused |
+| `failed` | an error stopped the run, or the runner stopped mid-run (see below); the stage and reason are in the project's Log | paused |
 
 **To run a stopped project again** (`failed` or `parked-budget`): fix
 the cause, then `POST /retry` with its slug. The dashboard's **Run
@@ -140,6 +140,25 @@ to `requested`, its Log says so, and it joins the queue at once.
 - **By hand.** Setting `research_status: requested` in the project file
   (and raising `budget_usd` if it was spent) does the same at the next
   scan.
+
+**A run cut off by the runner stopping** (an update, a restart, a crash)
+ends `failed` too, so it can be run again:
+
+- A run in flight when the runner is told to stop ends `failed` with
+  `interrupted at <stage>` in its Log. It does not finish with whatever
+  it had: a stop while the findings were being reviewed would otherwise
+  leave a `done` project with a draft nobody reviewed.
+- A run that had no time to record that (the container was killed, the
+  server lost power) is closed when the runner next starts. A project
+  still in `researching`, `validating`, `revising` or `reporting` cannot
+  have a live run then, because one runner serves a vault, one run at a
+  time. It is set to `failed` with `interrupted while <state>`.
+- Neither is run again automatically: spending on it a second time is
+  yours to decide. A project that was only queued is not touched; it
+  runs at the next start.
+- `spend_usd` holds what the run had counted when it last changed stage.
+  A model call in flight when the runner died is not in it; LiteLLM's
+  own records are.
 
 ### Housekeeper (H0)
 
@@ -198,6 +217,9 @@ make ship VERSION=0.3.1
 Then in the scheff-of-staff hub, set `scheff_runner_image_tag` in your
 `settings.yml` if the version changed, `make deploy`, and on the server
 `make research-up`.
+An update restarts the runner: a run in flight ends `failed`
+(interrupted) and waits for you to run it again, so update between runs
+when you can.
 Follow logs with `make research-logs`.
 
 **Published images.** `ghcr.io/scheff-of-staff/scheff-runner` has amd64 and arm64
@@ -279,6 +301,7 @@ failed. Also check `make research-logs` on the server.
 | `failed at gather: no usable sources (N discovered, M errors)` | every source was blocked or empty. Add seed URLs, or check the Tavily key |
 | `failed at synthesize: researcher returned non-JSON` | the model ignored the JSON format. Retry; persistent failures mean a model swap |
 | `parked … spend reached budget` | run it again with a higher budget: **Run again** on the project's page in the dashboard, or `POST /retry` with `budget_usd` |
+| `interrupted at <stage>: the runner was stopping` or `interrupted while <state>: the runner restarted …` | the runner was updated, restarted or killed mid-run. Run it again: **Run again** on the project's page, or `POST /retry`. Answers already given are kept |
 | `done · not validated (validation failed: …)` | the validator call failed; the research is kept as drafts. Re-run by setting `research_status: requested` |
 | `done · … (validation skipped: budget reached)` | synthesis used the budget. Raise `budget_usd` and re-run if you want it reviewed |
 | project stays `requested` | runner not running (`make research-up`), or the file is missing `kind: research` |
@@ -316,7 +339,7 @@ failed. Also check `make research-logs` on the server.
 ```
 cmd/scheff-runner/  HTTP server, env config, wiring
 internal/vaultfs/   scoped vault reads/writes (the security boundary)
-internal/queue/     vault-as-queue worker
+internal/queue/     vault-as-queue worker; closes runs a restart cut off
 internal/research/  researcher role: plan, gather, synthesize, write; questions (R4)
 internal/api/       HTTP handlers for questions, answers, run again and the housekeeper summary
 internal/housekeeper/ scheduled cleanup of runner-made files (H0)

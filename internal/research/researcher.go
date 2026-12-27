@@ -119,14 +119,21 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 			r.log().Error("runner.vault_write", "slug", slug, "err", err.Error())
 		}
 	}
+	// stopping says the runner has been told to stop: the queue's context
+	// is cancelled. A run that ran out of time has a deadline error
+	// instead, and keeps the outcomes it always had.
+	stopping := func() bool { return errors.Is(ctx.Err(), context.Canceled) }
 	fail := func(stage string, err error) error {
 		msg := err.Error()
 		if len(msg) > 240 {
 			msg = msg[:240] + "…"
 		}
-		if errors.Is(err, ErrBudget) {
+		switch {
+		case errors.Is(err, ErrBudget):
 			setState(vaultfs.StatusParkedBudget, fmt.Sprintf("%s — runner: parked at %s; spend $%.2f reached budget $%.2f. Run it again with a higher budget to resume.", stamp(), stage, spend, p.BudgetUSD))
-		} else {
+		case stopping():
+			setState(vaultfs.StatusFailed, fmt.Sprintf("%s — runner: interrupted at %s: the runner was stopping. Run it again.", stamp(), stage))
+		default:
 			setState(vaultfs.StatusFailed, fmt.Sprintf("%s — runner: failed at %s: %s", stamp(), stage, msg))
 		}
 		r.log().Warn("runner.failed", "slug", slug, "stage", stage, "err", msg)
@@ -184,6 +191,9 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 			revised, cost, err := r.revise(ctx, p, prof, syn, val, docs)
 			spend += cost
 			if err != nil {
+				if stopping() {
+					return fail("revise", err)
+				}
 				valNote = "revision after the answers failed: " + oneLine(err.Error(), 200)
 			} else {
 				syn = revised
@@ -193,6 +203,9 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 					v, cost, err := r.validate(ctx, p, syn, docs)
 					spend += cost
 					if err != nil {
+						if stopping() {
+							return fail("validate", err)
+						}
 						valNote = "validation failed: " + oneLine(err.Error(), 200)
 						val = nil
 					} else {
@@ -265,6 +278,8 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 		// ── 4. Validate + revise (R2) ──────────────────────────────────
 		// A validator failure never fails the project: the research is
 		// still written, as unvalidated drafts, with the reason logged.
+		// The exception is a runner that is stopping: that run ends
+		// failed (interrupted), so it can be run again and reviewed.
 		switch {
 		case r.ValidationOff:
 			valNote = "validation turned off on this runner"
@@ -280,6 +295,9 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 			v, cost, err := r.validate(ctx, p, syn, docs)
 			spend += cost
 			if err != nil {
+				if stopping() {
+					return fail("validate", err)
+				}
 				valNote = "validation failed: " + oneLine(err.Error(), 200)
 				val = nil
 				break
@@ -296,6 +314,9 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 			revised, cost, err := r.revise(ctx, p, prof, syn, v, docs)
 			spend += cost
 			if err != nil {
+				if stopping() {
+					return fail("revise", err)
+				}
 				valNote = "revision failed: " + oneLine(err.Error(), 200)
 				break // val still describes syn, which is unchanged
 			}
@@ -323,7 +344,8 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 
 	// ── 5. Report (R3) ─────────────────────────────────────────────
 	// The reporter rewrites the report from the reviewed findings. If it
-	// is off, over budget, or fails, the researcher's draft stands.
+	// is off, over budget, or fails, the researcher's draft stands
+	// (again unless the runner is stopping).
 	reportBy := "researcher"
 	reportNote := ""
 	switch {
@@ -335,6 +357,9 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 		body, cost, err := r.report(ctx, p, syn, val, docs)
 		spend += cost
 		if err != nil {
+			if stopping() {
+				return fail("report", err)
+			}
 			reportNote = "reporter failed: " + oneLine(err.Error(), 200)
 		} else {
 			syn.Report = body
