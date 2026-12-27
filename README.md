@@ -190,7 +190,19 @@ scope file, no housekeeper.
 **Spend.** Each model call's cost comes from LiteLLM's
 `x-litellm-response-cost` header and accumulates in `spend_usd`. The
 budget is checked before each model call. Forager's own scoring calls
-aren't counted yet (they cost fractions of a cent per page).
+are not in `spend_usd` (fractions of a cent per page), but they carry
+the project's usage labels, so the gateway's spend log has them.
+
+**Usage labels.** Every model call carries labels for the gateway's
+spend log (Scheff contracts, "Usage labels"): the tags `service:runner`,
+`kind:research`, `project:<slug>` and `stage:<plan | clarify |
+synthesize | validate | revise | report>`, and one session per run,
+`research/<slug>/<start time>`, sent as the `x-litellm-tags` and
+`x-litellm-session-id` headers. The gather request carries the same
+tags and session to forager (its contract 0.6), which labels its
+scoring calls with them. Labels are slugs and ids only, never titles or
+text, and the model never sees them. Forager must be 0.6.0 or later: an
+older forager refuses the fields.
 
 **Model replies.** Every model call asks for JSON that matches a
 schema ([`internal/research/schemas.go`](internal/research/schemas.go)),

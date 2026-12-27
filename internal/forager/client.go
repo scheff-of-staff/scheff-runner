@@ -29,6 +29,10 @@ type Request struct {
 	Seeds     []string `json:"seeds,omitempty"`
 	Scope     Scope    `json:"scope"`
 	Providers []string `json:"providers,omitempty"`
+	// Tags and Session are the run's usage labels (forager contract 0.6):
+	// forager forwards them on the model calls it makes for this request.
+	Tags    []string `json:"tags,omitempty"`
+	Session string   `json:"session,omitempty"`
 }
 
 // Doc mirrors forager's EvidenceDoc.

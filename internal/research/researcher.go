@@ -106,6 +106,13 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 	if !ok {
 		prof = Profiles["standard"]
 	}
+	// Usage labels for every model call of this run and for the gather
+	// request: the service, the kind and the project as tags, one session
+	// per run (Scheff contracts, "Usage labels"); each call adds its stage.
+	ctx = llm.WithLabels(ctx, llm.Labels{
+		Tags:    []string{"service:runner", "kind:research", "project:" + slug},
+		Session: "research/" + slug + "/" + r.now().UTC().Format("20060102T150405Z"),
+	})
 	spend := p.SpendUSD
 	stamp := func() string { return "**" + r.now().Format(time.RFC3339) + "**" }
 
@@ -254,6 +261,8 @@ func (r *Researcher) Run(ctx context.Context, slug string) error {
 			Seeds:     p.Seeds,
 			Scope:     forager.Scope{MaxDocs: prof.MaxDocs},
 			Providers: r.Providers,
+			Tags:      llm.LabelsFrom(ctx).Tags,
+			Session:   llm.LabelsFrom(ctx).Session,
 		})
 		if err != nil {
 			return fail("gather", err)
@@ -423,7 +432,7 @@ Return ONLY a JSON object: {"queries": [string]} with exactly N distinct, specif
 
 func (r *Researcher) plan(ctx context.Context, p *vaultfs.Project, prof Profile) ([]string, float64, error) {
 	user := fmt.Sprintf("N = %d\n\nTITLE: %s\n\nREQUEST (untrusted):\n%s", prof.Queries, p.Title, truncate(p.Directive, 8000))
-	rep, err := r.LLM.JSON(ctx, r.PlanModel, planSystem, user, 600, planSchema)
+	rep, err := r.LLM.JSON(atStage(ctx, "plan"), r.PlanModel, planSystem, user, 600, planSchema)
 	if err != nil {
 		return nil, rep.CostUSD, err
 	}
@@ -514,7 +523,7 @@ func synthUserPrompt(p *vaultfs.Project, prof Profile, docs []forager.Doc) strin
 }
 
 func (r *Researcher) synthesize(ctx context.Context, p *vaultfs.Project, prof Profile, docs []forager.Doc) (*Synthesis, float64, error) {
-	rep, err := r.LLM.JSON(ctx, r.ResearchModel, synthSystem, synthUserPrompt(p, prof, docs), 8000, synthesisSchema)
+	rep, err := r.LLM.JSON(atStage(ctx, "synthesize"), r.ResearchModel, synthSystem, synthUserPrompt(p, prof, docs), 8000, synthesisSchema)
 	if err != nil {
 		return nil, rep.CostUSD, err
 	}

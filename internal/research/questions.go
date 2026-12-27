@@ -179,7 +179,7 @@ Return ONLY a JSON object: {"questions": [string]} with 0 to 3 short questions; 
 // error or a bad reply means no questions, never a stopped run.
 func (r *Researcher) clarify(ctx context.Context, p *vaultfs.Project) ([]string, float64) {
 	user := fmt.Sprintf("TITLE: %s\n\nREQUEST (untrusted):\n%s", p.Title, truncate(p.Directive, 4000))
-	rep, err := r.LLM.JSON(ctx, r.PlanModel, clarifySystem, user, 400, questionsSchema)
+	rep, err := r.LLM.JSON(atStage(ctx, "clarify"), r.PlanModel, clarifySystem, user, 400, questionsSchema)
 	if err != nil {
 		r.log().Warn("runner.clarify", "slug", p.Slug, "err", oneLine(err.Error(), 200))
 		return nil, rep.CostUSD

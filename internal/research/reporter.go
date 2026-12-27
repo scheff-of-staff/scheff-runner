@@ -129,7 +129,7 @@ func (r *Researcher) report(ctx context.Context, p *vaultfs.Project, syn *Synthe
 		fmt.Fprintf(&b, "[D%d] %s\n", i+1, oneLine(d.Title, 140))
 	}
 
-	rep, err := r.LLM.JSON(ctx, r.reportModel(), reportSystem, b.String(), 6000, reportSchema)
+	rep, err := r.LLM.JSON(atStage(ctx, "report"), r.reportModel(), reportSystem, b.String(), 6000, reportSchema)
 	if err != nil {
 		return "", rep.CostUSD, err
 	}
