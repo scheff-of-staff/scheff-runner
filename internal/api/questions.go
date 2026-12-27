@@ -1,5 +1,6 @@
-// Package api holds the runner's HTTP handlers for R4: the questions the
-// researcher is waiting on, and the operator's answers.
+// Package api holds the runner's HTTP handlers beside /jobs and /status:
+// the questions the researcher is waiting on and the operator's answers
+// (R4), the housekeeper's summary, and Run again (retry.go).
 package api
 
 import (

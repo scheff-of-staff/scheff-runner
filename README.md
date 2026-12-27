@@ -121,9 +121,25 @@ resumes it without answers.
 | `parked-budget` | spend reached `budget_usd` before the next model call | paused |
 | `failed` | an error stopped the run; the stage and reason are in the project's Log | paused |
 
-**To retry** a `failed` or `parked-budget` project: fix the cause (or
-raise `budget_usd`), then set `research_status: requested` in the
-project file. The next scan picks it up.
+**To run a stopped project again** (`failed` or `parked-budget`): fix
+the cause, then `POST /retry` with its slug. The dashboard's **Run
+again**, on the project's page, makes that call. The project goes back
+to `requested`, its Log says so, and it joins the queue at once.
+
+- **Budget.** A project that has spent its budget would park again
+  before its first model call, so the call is refused until it carries
+  a new `budget_usd`: more than what the project has spent, and at most
+  100, the orchestrator's limit for a new project. Any call may carry
+  one. A project without a cap (`budget_usd: 0`) needs none.
+- **What the next run keeps.** Answers already given to the
+  researcher's questions, so they aren't asked a second time. A run
+  that stopped after the validator's disagreements were answered picks
+  up from its saved draft. Both come from the run's saved state, which
+  the housekeeper prunes after 14 days. Everything else starts again
+  from planning, and what was spent before still counts.
+- **By hand.** Setting `research_status: requested` in the project file
+  (and raising `budget_usd` if it was spent) does the same at the next
+  scan.
 
 ### Housekeeper (H0)
 
@@ -231,7 +247,7 @@ Environment only. Template: [config.example.env](config.example.env).
 | `RUNNER_PROVIDERS` | (all enabled on forager) | forager discovery providers to request |
 | `RUNNER_QUESTIONS` | `on` | `off`: never ask the operator (R4) |
 | `RUNNER_STATE_DIR` | `/data/state` | paused runs (fetched text included); the runner's own volume, never the vault. If it can't be created, questions are off |
-| `RUNNER_ANSWER_TOKEN` | — | a second token for the dashboard: `/questions` and `/answer` only, never `/jobs`. Ignored (with a warning) if it equals `RUNNER_TOKEN` |
+| `RUNNER_ANSWER_TOKEN` | — | a second token for the dashboard: `/questions`, `/answer`, `/retry` and `/housekeeper` only, never `/jobs` or `/status`. Ignored (with a warning) if it equals `RUNNER_TOKEN` |
 | `RUNNER_HOUSEKEEPER_SCOPE` | `/config/housekeeper.json` | the housekeeper's scope file (H0). Missing: housekeeper off |
 | `RUNNER_HOUSEKEEPER_FIRST` | `10m` | delay before the first housekeeping run |
 | `RUNNER_SCAN_INTERVAL` | `2m` | vault scan period |
@@ -246,6 +262,7 @@ Environment only. Template: [config.example.env](config.example.env).
 | `GET /questions` | token or answer token | every project waiting for answers: slug, title, stage, questions |
 | `GET /questions/{slug}` | token or answer token | one project's open questions |
 | `POST /answer` `{"slug": "…", "answers": ["…"]}` | token or answer token | one answer per question (each up to 1000 characters); records them in `questions.md` and resumes the run (409 if it isn't waiting or the count is wrong) |
+| `POST /retry` `{"slug": "…", "budget_usd": 30}` | token or answer token | run a `failed` or `parked-budget` project again: sets it to `requested` and queues it. `budget_usd` is optional, and needed once the spend has reached the budget (more than the spend, at most 100). 409 with the reason if the project hasn't stopped or the budget won't do; 400 for a malformed body or an unknown field |
 | `GET /housekeeper` | token or answer token | housekeeper on/off, dry run, allowlist, and the last run's report (H0) |
 | `GET /healthz` | none | version, running slug, queue depth, models |
 
@@ -261,11 +278,11 @@ failed. Also check `make research-logs` on the server.
 | `failed at gather: forager: …` | forager unreachable or erroring. `make research-logs`, check its token matches |
 | `failed at gather: no usable sources (N discovered, M errors)` | every source was blocked or empty. Add seed URLs, or check the Tavily key |
 | `failed at synthesize: researcher returned non-JSON` | the model ignored the JSON format. Retry; persistent failures mean a model swap |
-| `parked … spend reached budget` | raise `budget_usd`, set `research_status: requested` |
+| `parked … spend reached budget` | run it again with a higher budget: **Run again** on the project's page in the dashboard, or `POST /retry` with `budget_usd` |
 | `done · not validated (validation failed: …)` | the validator call failed; the research is kept as drafts. Re-run by setting `research_status: requested` |
 | `done · … (validation skipped: budget reached)` | synthesis used the budget. Raise `budget_usd` and re-run if you want it reviewed |
 | project stays `requested` | runner not running (`make research-up`), or the file is missing `kind: research` |
-| `failed` · `housekeeper: waited more than 14 days for answers` | its saved work was pruned. Set `research_status: requested` to start over |
+| `failed` · `housekeeper: waited more than 14 days for answers` | its saved work was pruned. Run it again (or set `research_status: requested` by hand) to start over |
 | logs `runner.housekeeper_off` · `scope file rejected` | the scope file has an unknown field or `allow` value; the error names it |
 
 ## Security
@@ -283,9 +300,13 @@ failed. Also check `make research-logs` on the server.
 - Paused runs (R4) hold fetched text and the model's drafts, so they
   live on the runner's own volume (`RUNNER_STATE_DIR`, 0600), not in
   the vault or the logs, and are removed when the project is done; the
-  housekeeper (H0) prunes any left after 14 days. The dashboard's
-  answer token can read questions, post answers and read the
-  housekeeper's summary, nothing else.
+  housekeeper (H0) prunes any left after 14 days.
+- **The dashboard's token is the narrow one.** It can read questions,
+  post answers, read the housekeeper's summary, and put a `failed` or
+  `parked-budget` project back in the queue with a budget of at most
+  $100, the orchestrator's limit for a new project. It can't create a
+  project, and `/jobs` and `/status` refuse it. Each run it asks for
+  is a line in that project's Log.
 - The housekeeper deletes only runner-made files, only in the
   directories its scope file allows, and only once its dry run has been
   switched off in that file.
@@ -297,7 +318,7 @@ cmd/scheff-runner/  HTTP server, env config, wiring
 internal/vaultfs/   scoped vault reads/writes (the security boundary)
 internal/queue/     vault-as-queue worker
 internal/research/  researcher role: plan, gather, synthesize, write; questions (R4)
-internal/api/       HTTP handlers for questions, answers and the housekeeper summary
+internal/api/       HTTP handlers for questions, answers, run again and the housekeeper summary
 internal/housekeeper/ scheduled cleanup of runner-made files (H0)
 internal/forager/   forager client (mirrors forager's contract)
 internal/llm/       LiteLLM client with per-call cost
